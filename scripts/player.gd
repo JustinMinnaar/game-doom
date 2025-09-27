@@ -8,6 +8,7 @@ extends CharacterBody3D
 
 @onready var m_camera: Camera3D = Camera3D.new()
 @onready var m_ray: RayCast3D = RayCast3D.new()
+var m_muzzle_material: StandardMaterial3D
 
 func _ready():
 	# Setup camera
@@ -66,7 +67,7 @@ func _physics_process(l_delta: float):
 			if l_target and l_target.has_method("hit"):
 				# Explicit type for direction to satisfy static typing
 				var l_dir: Vector3 = (l_target.global_transform.origin - global_transform.origin)
-				l_target.hit(l_dir)
+				l_target.hit(l_dir, l_hit_pos)
 				_spawn_hit_indicator(l_hit_pos, true)
 				if l_main and l_main.has_method("log"):
 					l_main.log("Hit enemy at %s" % str(l_hit_pos))
@@ -94,12 +95,14 @@ func _spawn_hit_indicator(l_position: Vector3, l_is_enemy: bool):
 	l_mat.albedo_color = Color.RED if l_is_enemy else Color.YELLOW
 	l_indicator.material_override = l_mat
 
-	l_indicator.global_transform.origin = l_position
+	# Parent to scene before relying on tree transforms
 	get_tree().current_scene.add_child(l_indicator)
+	# Defer setting global transform until the node is in the scene tree
+	l_indicator.call_deferred("set_global_transform", Transform3D(l_indicator.global_transform.basis, l_position))
 
-	# Auto-remove after 0.5s
+	# Auto-remove after 0.5s using a timer that frees the indicator when it times out
 	var l_timer := get_tree().create_timer(0.5)
-	l_timer.timeout.connect(func(): l_indicator.queue_free())
+	l_timer.timeout.connect(Callable(l_indicator, "queue_free"))
 
 
 func _spawn_muzzle_flash():
@@ -109,14 +112,23 @@ func _spawn_muzzle_flash():
 	l_flash.mesh = l_mesh
 	var l_mat := StandardMaterial3D.new()
 	l_mat.albedo_color = Color(1, 0.8, 0.3)
-	l_mat.emission_enabled = true
-	l_mat.emission_color = Color(1, 0.8, 0.4)
-	l_flash.material_override = l_mat
+	# Reuse muzzle material
+	if not m_muzzle_material:
+		m_muzzle_material = StandardMaterial3D.new()
+		m_muzzle_material.albedo_color = Color(1, 0.8, 0.3)
+		m_muzzle_material.emission_enabled = true
+		m_muzzle_material.emission = Color(1, 0.8, 0.4)
+		m_muzzle_material.emission_energy = 3.0
+		m_muzzle_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m_muzzle_material.flags_transparent = true
+		m_muzzle_material.roughness = 1.0
+	l_flash.material_override = m_muzzle_material
 	# Place in front of camera
+	# Parent to scene before manipulating global transform to avoid is_inside_tree errors
+	get_tree().current_scene.add_child(l_flash)
 	var l_transform := m_camera.global_transform
 	l_transform.origin += l_transform.basis.z * -0.5
 	l_flash.global_transform = l_transform
-	get_tree().current_scene.add_child(l_flash)
-	# Remove quickly
-	var l_timer := get_tree().create_timer(0.08)
-	l_timer.timeout.connect(func(): l_flash.queue_free())
+	# Remove quickly via timer connected to the flash's queue_free
+	var l_timer2 := get_tree().create_timer(0.08)
+	l_timer2.timeout.connect(Callable(l_flash, "queue_free"))

@@ -8,6 +8,9 @@ extends CharacterBody3D
 @export var m_float_height_max: float = 1.5
 @export var m_respawn_time: float = 30.0
 @export var m_texture: Texture2D
+@export var m_wounded_texture: Texture2D
+@export var m_splat_texture: Texture2D
+@export var m_splat_lifetime: float = 0.6
 @export var m_max_hp: int = 10
 @export var m_knockback_distance: float = 0.25   # meters per hit
 
@@ -15,6 +18,7 @@ var m_angle: float = 0.0
 var m_alive: bool = true
 var m_respawn_timer: Timer
 var m_hp: int
+var m_splat_material: StandardMaterial3D
 
 @onready var m_sprite: Sprite3D = Sprite3D.new()
 
@@ -74,7 +78,7 @@ func _physics_process(l_delta: float):
 	move_and_slide()
 
 
-func hit(l_from_direction: Vector3 = Vector3.ZERO):
+func hit(l_from_direction: Vector3 = Vector3.ZERO, l_hit_pos = null):
 	if not m_alive:
 		return
 
@@ -91,23 +95,35 @@ func hit(l_from_direction: Vector3 = Vector3.ZERO):
 	if m_hp <= 0:
 		_die()
 	else:
-		# Create a small red splat that stays on the enemy (so it moves with it)
-		var l_splat := MeshInstance3D.new()
-		var l_mesh := PlaneMesh.new()
-		l_mesh.size = Vector2(0.25, 0.25)
-		l_splat.mesh = l_mesh
-		var l_mat := StandardMaterial3D.new()
-		l_mat.albedo_color = Color(1, 0.1, 0.1)
-		l_mat.emission_enabled = true
-		l_mat.emission_color = Color(0.8, 0.1, 0.1)
-		l_splat.material_override = l_mat
-		# Slightly offset so it appears on front of the sprite
-		l_splat.translation = Vector3(0, 0, -0.2)
-		add_child(l_splat)
-		# Log hit
+		# Show temporary splat sprite at hit point (keeps visuals clean and easy to swap textures)
 		var l_main := get_tree().current_scene
+		# Create a Sprite3D centered on the hit and parent to the main scene so it doesn't inherit enemy transforms
+		if m_splat_texture:
+			var l_splat_sprite := Sprite3D.new()
+			l_splat_sprite.texture = m_splat_texture
+			l_splat_sprite.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			# Choose a reasonable scale for the splat in world units
+			l_splat_sprite.scale = Vector3(0.5, 0.5, 0.5)
+			# Random rotation around Z
+			l_splat_sprite.rotation_degrees = Vector3(0, 0, randi() % 360)
+			# Parent to the current scene (so it stays in world space)
+			if l_main:
+				l_main.add_child(l_splat_sprite)
+				# Position at the hit point if provided, otherwise slightly in front of the enemy
+				var l_pos := global_transform.origin + Vector3(0, 0, -0.2)
+				if l_hit_pos != null:
+					l_pos = l_hit_pos
+				l_splat_sprite.call_deferred("set_global_transform", Transform3D(Basis(), l_pos))
+				# Remove after lifetime
+				var l_timer := get_tree().create_timer(m_splat_lifetime)
+				l_timer.timeout.connect(Callable(l_splat_sprite, "queue_free"))
+		# Log hit
 		if l_main and l_main.has_method("log"):
 			l_main.log("Enemy %s was hit. HP left: %d" % [name, m_hp])
+
+		# Swap sprite texture if wounded
+		if m_hp <= m_max_hp / 2.0 and m_wounded_texture:
+			m_sprite.texture = m_wounded_texture
 
 
 func _die():

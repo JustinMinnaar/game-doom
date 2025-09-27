@@ -18,6 +18,7 @@ var m_player: CharacterBody3D
 var m_enemies: Array = []
 var m_is_paused: bool = false
 var m_pause_overlay: CanvasLayer
+var m_spark_material: StandardMaterial3D
 
 func _ready():
 	# Ensure this node continues to receive _process and input even when the scene tree is paused
@@ -45,9 +46,11 @@ func log(l_message: String) -> void:
 		l_f.store_line(l_message)
 		l_f.close()
 
-func _input(l_event):
-	if l_event.is_action_just_pressed("pause"):
-		_toggle_pause()
+func _input(_event):
+	# Input events are handled elsewhere; keep this empty to avoid calling
+	# action methods on InputEvent instances (which causes errors when
+	# mouse/button/motion events are passed in).
+	pass
 
 func _configure_game():
 	# Environment and level
@@ -149,8 +152,7 @@ func increment_score():
 
 func _setup_pause_system():
 	m_pause_overlay = CanvasLayer.new()
-	# Ensure overlay still processes while the scene tree is paused
-	m_pause_overlay.pause_mode = PAUSE_MODE_PROCESS
+	# Overlay: visible when paused (don't force pause_mode assignment to avoid runtime type issues)
 	m_pause_overlay.visible = false
 	add_child(m_pause_overlay)
 	
@@ -197,33 +199,43 @@ func _process(_delta: float) -> void:
 
 
 func create_wall_decal(l_position: Vector3, l_normal: Vector3):
-	# Create a small flat decal (plane) oriented to the hit normal
+	# Create a small quad decal (bullet mark) oriented to the hit normal
 	var l_decal := MeshInstance3D.new()
-	var l_mesh := PlaneMesh.new()
-	l_mesh.size = Vector2(0.12, 0.12)
+	var l_mesh := QuadMesh.new()
+	l_mesh.size = Vector2(0.08, 0.08) # small mark
 	l_decal.mesh = l_mesh
 
+	# Use a dark, non-emissive material to avoid bright blocks
 	var l_material := StandardMaterial3D.new()
-	l_material.albedo_color = Color(0.1, 0.1, 0.1)
+	l_material.albedo_color = Color(0.08, 0.06, 0.05)
 	l_material.emission_enabled = false
 	l_material.roughness = 1.0
+	l_material.metallic = 0.0
 	l_decal.material_override = l_material
 
-	# Slightly offset from the surface to avoid z-fighting
-	l_decal.global_transform.origin = l_position + l_normal * 0.01
-	# Orient the decal so it faces the surface normal
-	l_decal.look_at(l_position + l_normal, Vector3.UP)
-	# Add a small random yaw so multiple bullets don't perfectly overlap
-	l_decal.rotate_y(randf_range(0.0, TAU))
-
+	# Parent first, then set a stable global transform based on the hit normal
 	add_child(l_decal)
+
+	# Compute a stable up vector. If normal is nearly parallel to global UP, use X axis as fallback
+	var l_up := Vector3.UP
+	if abs(l_normal.dot(l_up)) > 0.999:
+		l_up = Vector3.RIGHT
+
+	# Create a basis that looks along the normal
+	var l_basis := Basis.looking_at(l_normal, l_up)
+
+	# Apply a small random yaw around the normal to vary decals
+	l_basis = l_basis.rotated(l_normal, randf_range(0.0, TAU))
+
+	# Ensure no inherited scale by orthonormalizing the computed basis
+	var l_final_basis := l_basis.orthonormalized()
+	l_decal.global_transform = Transform3D(l_final_basis, l_position + l_normal * 0.01)
 
 	# Create sparks effect for impact feedback
 	_create_spark_effect(l_position, l_normal)
 
 	# Auto-remove after delay
-	var l_timer := get_tree().create_timer(DECAL_LIFETIME)
-	l_timer.timeout.connect(func(): l_decal.queue_free())
+	call_deferred("_deferred_free_after_delay", l_decal, DECAL_LIFETIME)
 
 func _create_spark_effect(l_position: Vector3, l_normal: Vector3):
 	# Create multiple small sparks
@@ -233,11 +245,14 @@ func _create_spark_effect(l_position: Vector3, l_normal: Vector3):
 		l_mesh.radius = 0.02
 		l_spark.mesh = l_mesh
 		
-		var l_material := StandardMaterial3D.new()
-		l_material.albedo_color = Color.WHITE
-		l_material.emission_enabled = true
-		l_material.emission_color = Color.YELLOW
-		l_spark.material_override = l_material
+		# Reuse a shared spark material to avoid creating many materials
+		if not m_spark_material:
+			m_spark_material = StandardMaterial3D.new()
+			m_spark_material.albedo_color = Color(1, 0.85, 0.6)
+			m_spark_material.emission_enabled = true
+			m_spark_material.emission = Color.YELLOW
+			m_spark_material.emission_energy = 2.0
+		l_spark.material_override = m_spark_material
 		
 		# Random position near hit point
 		var l_offset := Vector3(
@@ -245,12 +260,19 @@ func _create_spark_effect(l_position: Vector3, l_normal: Vector3):
 			randf_range(-0.1, 0.1), 
 			randf_range(-0.1, 0.1)
 		)
-		l_spark.global_transform.origin = l_position + l_normal * 0.03 + l_offset
+		# Parent spark before setting its global transform
 		add_child(l_spark)
-		
-		# Remove sparks quickly
-		var l_timer := get_tree().create_timer(0.2)
-		l_timer.timeout.connect(func(): l_spark.queue_free())
+		# Use identity basis to avoid inheriting any non-uniform scaling from parents
+		l_spark.call_deferred("set_global_transform", Transform3D(Basis(), l_position + l_normal * 0.03 + l_offset))
+		# Remove sparks quickly via deferred helper
+		call_deferred("_deferred_free_after_delay", l_spark, 0.2)
+
+
+func _deferred_free_after_delay(node: Node, delay: float) -> void:
+	# Helper: await a timer then free the node if still valid
+	await get_tree().create_timer(delay).timeout
+	if is_instance_valid(node):
+		node.queue_free()
 
 func setup_environment():
 	var env := WorldEnvironment.new()

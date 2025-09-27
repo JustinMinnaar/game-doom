@@ -22,6 +22,7 @@ var m_hp: int
 var m_respawn_timer: Timer
 var m_health_bar_bg: MeshInstance3D
 var m_health_bar_fill: MeshInstance3D
+var m_hit_decal_material: StandardMaterial3D
 
 @onready var m_sprite: Sprite3D = Sprite3D.new()
 
@@ -190,7 +191,7 @@ func _create_hit_decal(l_position: Vector3):
 	var l_material := StandardMaterial3D.new()
 	l_material.albedo_color = Color.DARK_RED
 	l_material.emission_enabled = true
-	l_material.emission_color = Color.RED
+	l_material.emission = Color.RED
 	l_decal.material_override = l_material
 	
 	l_decal.global_transform.origin = l_position
@@ -198,5 +199,5 @@ func _create_hit_decal(l_position: Vector3):
 	
 	# Auto-remove after delay
 	var l_timer := get_tree().create_timer(DECAL_LIFETIME)
-	l_timer.timeout.connect(func(): l_decal.queue_free())
+	l_timer.timeout.connect(Callable(l_decal, "queue_free"))
 
