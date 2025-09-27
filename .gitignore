@@ -1,0 +1,10 @@
+# Godot 4+ specific ignores
+.import/
+.export/
+.godot/
+/android/
+mono_crash.*
+
+# OS junk
+.DS_Store
+Thumbs.db

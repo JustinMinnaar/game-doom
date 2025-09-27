@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://bqwo706ei08xj"]
+
+[ext_resource type="Script" uid="uid://bcldtaymwl127" path="res://scripts/enemybillboard.gd" id="1_81dop"]
+
+[node name="Node3D" type="CharacterBody3D"]
+script = ExtResource("1_81dop")
