@@ -1,0 +1,91 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Run Godot Game",
+			"type": "shell",
+			"command": "C:\\Godot\\Godot_v4.5-stable_win64.exe",
+			"args": [
+				"--path",
+				"${workspaceFolder}"
+			],
+			"group": {
+				"kind": "build",
+				"isDefault": true
+			},
+			"presentation": {
+				"echo": true,
+				"reveal": "silent",
+				"focus": false,
+				"panel": "shared",
+				"showReuseMessage": true,
+				"clear": false
+			},
+			"problemMatcher": [],
+			"runOptions": {
+				"runOn": "default"
+			}
+		},
+		{
+			"label": "Run Godot Game (Console)",
+			"type": "shell",
+			"command": "C:\\Godot\\Godot_v4.5-stable_win64_console.exe",
+			"args": [
+				"--path",
+				"${workspaceFolder}"
+			],
+			"group": "build",
+			"presentation": {
+				"echo": true,
+				"reveal": "always",
+				"focus": false,
+				"panel": "shared",
+				"showReuseMessage": true,
+				"clear": false
+			},
+			"problemMatcher": []
+		},
+		{
+			"label": "Open Godot Editor",
+			"type": "shell",
+			"command": "C:\\Godot\\Godot_v4.5-stable_win64.exe",
+			"args": [
+				"--path",
+				"${workspaceFolder}",
+				"--editor"
+			],
+			"group": "build",
+			"presentation": {
+				"echo": true,
+				"reveal": "silent",
+				"focus": false,
+				"panel": "shared",
+				"showReuseMessage": true,
+				"clear": false
+			},
+			"problemMatcher": []
+		},
+		{
+			"label": "Export Godot Game",
+			"type": "shell",
+			"command": "C:\\Godot\\Godot_v4.5-stable_win64_console.exe",
+			"args": [
+				"--path",
+				"${workspaceFolder}",
+				"--export-release",
+				"Windows Desktop",
+				"./build/game.exe"
+			],
+			"group": "build",
+			"presentation": {
+				"echo": true,
+				"reveal": "always",
+				"focus": true,
+				"panel": "shared",
+				"showReuseMessage": true,
+				"clear": true
+			},
+			"problemMatcher": []
+		}
+	]
+}

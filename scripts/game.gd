@@ -2,15 +2,52 @@
 
 extends Node3D
 
-var hud: CanvasLayer
+# Constants
+const DECAL_LIFETIME: float = 10.0
+const WALL_LENGTH: float = 20.0
+const WALL_HEIGHT: float = 4.0
+const WALL_THICKNESS: float = 0.5
+const ENEMY_COUNT: int = 5
+const ENEMY_ORBIT_RADIUS: float = 5.0
+const HIT_INDICATOR_LIFETIME: float = 0.5
+const PAUSE_FONT_SIZE: int = 48
+const PAUSE_MODE_PROCESS: int = 2
 
+var m_hud: CanvasLayer
 var m_player: CharacterBody3D
 var m_enemies: Array = []
+var m_is_paused: bool = false
+var m_pause_overlay: CanvasLayer
 
 func _ready():
+	# Ensure this node continues to receive _process and input even when the scene tree is paused
+	# Use PROCESS_MODE_ALWAYS so we can detect the pause key and toggle reliably
+	process_mode = Node.PROCESS_MODE_ALWAYS
+
 	_configure_game()
 	_collect_enemies()
 	_verify_collisions()
+	_setup_pause_system()
+
+
+func log(l_message: String) -> void:
+	# Print to stdout and append to user://game.log so we can review later
+	print(l_message)
+	var l_path := "user://game.log"
+	var l_f := FileAccess.open(l_path, FileAccess.WRITE_READ)
+	if l_f:
+		l_f.seek_end()
+		l_f.store_line(l_message)
+		l_f.close()
+		return
+	l_f = FileAccess.open(l_path, FileAccess.WRITE)
+	if l_f:
+		l_f.store_line(l_message)
+		l_f.close()
+
+func _input(l_event):
+	if l_event.is_action_just_pressed("pause"):
+		_toggle_pause()
 
 func _configure_game():
 	# Environment and level
@@ -19,7 +56,7 @@ func _configure_game():
 	setup_hud()
 
 	# Add player (prefer scene over bare script)
-	var player : CharacterBody3D = preload("res://scripts/Player.gd").new()
+	var player : CharacterBody3D = preload("res://scripts/player.gd").new()
 	player.name = "Player"
 	add_child(player)
 	player.global_transform.origin = Vector3(0, 1.6, 0)
@@ -88,26 +125,132 @@ func _show_error(l_message: String):
 	push_error(l_message)
 
 func setup_hud():
-	hud = preload("res://scripts/HUD.gd").new()
-	add_child(hud)
+	m_hud = preload("res://scripts/hud.gd").new()
+	add_child(m_hud)
 
 
 func spawn_enemies():
-	var enemy_script = preload("res://scripts/enemy.gd")
-	var tex = preload("res://art/floatmonster.png")  # replace with a real texture path
-	for i in range(5):
-		var enemy: CharacterBody3D = enemy_script.new()
-		enemy.m_texture = tex
-		enemy.m_orbit_radius = 5.0
-		enemy.m_angle = i * (TAU / 5.0)
-		enemy.add_to_group("enemies")
-		add_child(enemy)
-		m_enemies.append(enemy)
-		print("Spawned enemy at angle %f" % enemy.m_angle)
+	var l_enemy_script = preload("res://scripts/enemy.gd")
+	var l_tex = preload("res://art/floatmonster.png")  # replace with a real texture path
+	for i in range(ENEMY_COUNT):
+		var l_enemy: CharacterBody3D = l_enemy_script.new()
+		l_enemy.m_texture = l_tex
+		l_enemy.m_orbit_radius = ENEMY_ORBIT_RADIUS
+		l_enemy.m_angle = i * (TAU / ENEMY_COUNT)
+		l_enemy.add_to_group("enemies")
+		add_child(l_enemy)
+		m_enemies.append(l_enemy)
+		print("Spawned enemy at angle %f" % l_enemy.m_angle)
 
 
 func increment_score():
-	hud.add_point()
+	m_hud.add_point()
+
+
+func _setup_pause_system():
+	m_pause_overlay = CanvasLayer.new()
+	# Ensure overlay still processes while the scene tree is paused
+	m_pause_overlay.pause_mode = PAUSE_MODE_PROCESS
+	m_pause_overlay.visible = false
+	add_child(m_pause_overlay)
+	
+	# Semi-transparent background
+	var l_bg := ColorRect.new()
+	l_bg.color = Color(0, 0, 0, 0.5)
+	l_bg.anchor_left = 0.0
+	l_bg.anchor_top = 0.0
+	l_bg.anchor_right = 1.0
+	l_bg.anchor_bottom = 1.0
+	m_pause_overlay.add_child(l_bg)
+	
+	# Pause text
+	var l_pause_label := Label.new()
+	l_pause_label.text = "PAUSED\nPress ESC to resume"
+	l_pause_label.add_theme_font_size_override("font_size", PAUSE_FONT_SIZE)
+	l_pause_label.add_theme_color_override("font_color", Color.WHITE)
+	l_pause_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l_pause_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l_pause_label.anchor_left = 0.0
+	l_pause_label.anchor_top = 0.0
+	l_pause_label.anchor_right = 1.0
+	l_pause_label.anchor_bottom = 1.0
+	m_pause_overlay.add_child(l_pause_label)
+
+
+func _toggle_pause():
+	m_is_paused = not m_is_paused
+	
+	if m_is_paused:
+		get_tree().paused = true
+		m_pause_overlay.visible = true
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	else:
+		get_tree().paused = false
+		m_pause_overlay.visible = false
+		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+
+
+func _process(_delta: float) -> void:
+	# Listen for the pause action here so this node can toggle pause even while paused
+	if Input.is_action_just_pressed("pause"):
+		_toggle_pause()
+
+
+func create_wall_decal(l_position: Vector3, l_normal: Vector3):
+	# Create a small flat decal (plane) oriented to the hit normal
+	var l_decal := MeshInstance3D.new()
+	var l_mesh := PlaneMesh.new()
+	l_mesh.size = Vector2(0.12, 0.12)
+	l_decal.mesh = l_mesh
+
+	var l_material := StandardMaterial3D.new()
+	l_material.albedo_color = Color(0.1, 0.1, 0.1)
+	l_material.emission_enabled = false
+	l_material.roughness = 1.0
+	l_decal.material_override = l_material
+
+	# Slightly offset from the surface to avoid z-fighting
+	l_decal.global_transform.origin = l_position + l_normal * 0.01
+	# Orient the decal so it faces the surface normal
+	l_decal.look_at(l_position + l_normal, Vector3.UP)
+	# Add a small random yaw so multiple bullets don't perfectly overlap
+	l_decal.rotate_y(randf_range(0.0, TAU))
+
+	add_child(l_decal)
+
+	# Create sparks effect for impact feedback
+	_create_spark_effect(l_position, l_normal)
+
+	# Auto-remove after delay
+	var l_timer := get_tree().create_timer(DECAL_LIFETIME)
+	l_timer.timeout.connect(func(): l_decal.queue_free())
+
+func _create_spark_effect(l_position: Vector3, l_normal: Vector3):
+	# Create multiple small sparks
+	for i in range(5):
+		var l_spark := MeshInstance3D.new()
+		var l_mesh := SphereMesh.new()
+		l_mesh.radius = 0.02
+		l_spark.mesh = l_mesh
+		
+		var l_material := StandardMaterial3D.new()
+		l_material.albedo_color = Color.WHITE
+		l_material.emission_enabled = true
+		l_material.emission_color = Color.YELLOW
+		l_spark.material_override = l_material
+		
+		# Random position near hit point
+		var l_offset := Vector3(
+			randf_range(-0.1, 0.1),
+			randf_range(-0.1, 0.1), 
+			randf_range(-0.1, 0.1)
+		)
+		l_spark.global_transform.origin = l_position + l_normal * 0.03 + l_offset
+		add_child(l_spark)
+		
+		# Remove sparks quickly
+		var l_timer := get_tree().create_timer(0.2)
+		l_timer.timeout.connect(func(): l_spark.queue_free())
 
 func setup_environment():
 	var env := WorldEnvironment.new()
@@ -134,18 +277,14 @@ func setup_environment():
 
 func _setup_level_geometry():
 	# Floor
-	var afloor := create_floor(20.0, 20.0, Color.DARK_GREEN)
+	var afloor := create_floor(WALL_LENGTH, WALL_LENGTH, Color.DARK_GREEN)
 	add_child(afloor)
 
 	# Walls (north, south, west, east)
-	var wall_length := 20.0
-	var wall_height := 4.0
-	var wall_thickness := 0.5
-
-	add_child(create_wall(Vector3(0, wall_height / 2.0, -wall_length / 2.0), wall_length, wall_height, wall_thickness, Color.RED))    # North
-	add_child(create_wall(Vector3(0, wall_height / 2.0, wall_length / 2.0), wall_length, wall_height, wall_thickness, Color.BLUE))   # South
-	add_child(create_wall(Vector3(-wall_length / 2.0, wall_height / 2.0, 0), wall_thickness, wall_height, wall_length, Color.GREEN)) # West
-	add_child(create_wall(Vector3(wall_length / 2.0, wall_height / 2.0, 0), wall_thickness, wall_height, wall_length, Color.PERU))   # East
+	add_child(create_wall(Vector3(0, WALL_HEIGHT / 2.0, -WALL_LENGTH / 2.0), WALL_LENGTH, WALL_HEIGHT, WALL_THICKNESS, Color.RED))    # North
+	add_child(create_wall(Vector3(0, WALL_HEIGHT / 2.0, WALL_LENGTH / 2.0), WALL_LENGTH, WALL_HEIGHT, WALL_THICKNESS, Color.BLUE))   # South
+	add_child(create_wall(Vector3(-WALL_LENGTH / 2.0, WALL_HEIGHT / 2.0, 0), WALL_THICKNESS, WALL_HEIGHT, WALL_LENGTH, Color.GREEN)) # West
+	add_child(create_wall(Vector3(WALL_LENGTH / 2.0, WALL_HEIGHT / 2.0, 0), WALL_THICKNESS, WALL_HEIGHT, WALL_LENGTH, Color.PERU))   # East
 
 	# Light
 	var light := DirectionalLight3D.new()
@@ -195,9 +334,9 @@ func create_wall(aposition: Vector3, width: float, height: float, depth: float, 
 	wall.add_child(collision)
 	return wall
 
-func spawn_billboard_enemy(aPosition: Vector3):
-	var enemy_scene := preload("res://EnemyBillboard.tscn")
-	var enemy := enemy_scene.instantiate()
-	enemy.global_transform.origin = aPosition
-	add_child(enemy)
-	m_enemies.append(enemy)
+func spawn_billboard_enemy(l_position: Vector3):
+	var l_enemy_scene := preload("res://EnemyBillboard.tscn")
+	var l_enemy := l_enemy_scene.instantiate()
+	l_enemy.global_transform.origin = l_position
+	add_child(l_enemy)
+	m_enemies.append(l_enemy)

@@ -54,6 +54,11 @@ func _physics_process(l_delta: float):
 
 	# Shooting
 	if Input.is_action_just_pressed("shoot"):
+		# Muzzle flash
+		var l_main := get_tree().current_scene
+		_spawn_muzzle_flash()
+		if l_main and l_main.has_method("log"):
+			l_main.log("Player fired a shot")
 		if m_ray.is_colliding():
 			var l_target := m_ray.get_collider()
 			var l_hit_pos: Vector3 = m_ray.get_collision_point()
@@ -63,13 +68,21 @@ func _physics_process(l_delta: float):
 				var l_dir: Vector3 = (l_target.global_transform.origin - global_transform.origin)
 				l_target.hit(l_dir)
 				_spawn_hit_indicator(l_hit_pos, true)
+				if l_main and l_main.has_method("log"):
+					l_main.log("Hit enemy at %s" % str(l_hit_pos))
 			else:
 				# Hit wall/floor
 				_spawn_hit_indicator(l_hit_pos, false)
+				if l_main and l_main.has_method("create_wall_decal"):
+					l_main.create_wall_decal(l_hit_pos, m_ray.get_collision_normal())
+				if l_main and l_main.has_method("log"):
+					l_main.log("Hit world at %s" % str(l_hit_pos))
 		else:
 			# Ray didn’t hit anything — project forward
 			var l_miss_pos: Vector3 = m_ray.global_transform.origin + m_ray.global_transform.basis.z * -20.0
 			_spawn_hit_indicator(l_miss_pos, false)
+			if l_main and l_main.has_method("log"):
+				l_main.log("Shot missed; projected position %s" % str(l_miss_pos))
 
 func _spawn_hit_indicator(l_position: Vector3, l_is_enemy: bool):
 	var l_indicator: MeshInstance3D = MeshInstance3D.new()
@@ -87,3 +100,23 @@ func _spawn_hit_indicator(l_position: Vector3, l_is_enemy: bool):
 	# Auto-remove after 0.5s
 	var l_timer := get_tree().create_timer(0.5)
 	l_timer.timeout.connect(func(): l_indicator.queue_free())
+
+
+func _spawn_muzzle_flash():
+	var l_flash := MeshInstance3D.new()
+	var l_mesh := QuadMesh.new()
+	l_mesh.size = Vector2(0.25, 0.25)
+	l_flash.mesh = l_mesh
+	var l_mat := StandardMaterial3D.new()
+	l_mat.albedo_color = Color(1, 0.8, 0.3)
+	l_mat.emission_enabled = true
+	l_mat.emission_color = Color(1, 0.8, 0.4)
+	l_flash.material_override = l_mat
+	# Place in front of camera
+	var l_transform := m_camera.global_transform
+	l_transform.origin += l_transform.basis.z * -0.5
+	l_flash.global_transform = l_transform
+	get_tree().current_scene.add_child(l_flash)
+	# Remove quickly
+	var l_timer := get_tree().create_timer(0.08)
+	l_timer.timeout.connect(func(): l_flash.queue_free())

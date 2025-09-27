@@ -90,6 +90,24 @@ func hit(l_from_direction: Vector3 = Vector3.ZERO):
 	# Death check
 	if m_hp <= 0:
 		_die()
+	else:
+		# Create a small red splat that stays on the enemy (so it moves with it)
+		var l_splat := MeshInstance3D.new()
+		var l_mesh := PlaneMesh.new()
+		l_mesh.size = Vector2(0.25, 0.25)
+		l_splat.mesh = l_mesh
+		var l_mat := StandardMaterial3D.new()
+		l_mat.albedo_color = Color(1, 0.1, 0.1)
+		l_mat.emission_enabled = true
+		l_mat.emission_color = Color(0.8, 0.1, 0.1)
+		l_splat.material_override = l_mat
+		# Slightly offset so it appears on front of the sprite
+		l_splat.translation = Vector3(0, 0, -0.2)
+		add_child(l_splat)
+		# Log hit
+		var l_main := get_tree().current_scene
+		if l_main and l_main.has_method("log"):
+			l_main.log("Enemy %s was hit. HP left: %d" % [name, m_hp])
 
 
 func _die():

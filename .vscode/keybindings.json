@@ -1,0 +1,20 @@
+[
+    {
+        "key": "f5",
+        "command": "workbench.action.tasks.runTask",
+        "args": "Run Godot Game",
+        "when": "resourceExtname == '.gd' || resourceExtname == '.tscn' || resourceExtname == '.tres'"
+    },
+    {
+        "key": "ctrl+f5",
+        "command": "workbench.action.tasks.runTask", 
+        "args": "Run Godot Game (Console)",
+        "when": "resourceExtname == '.gd' || resourceExtname == '.tscn' || resourceExtname == '.tres'"
+    },
+    {
+        "key": "shift+f5",
+        "command": "workbench.action.tasks.runTask",
+        "args": "Open Godot Editor",
+        "when": "resourceExtname == '.gd' || resourceExtname == '.tscn' || resourceExtname == '.tres'"
+    }
+]
