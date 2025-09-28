@@ -19,6 +19,15 @@ var m_enemies: Array = []
 var m_is_paused: bool = false
 var m_pause_overlay: CanvasLayer
 var m_spark_material: StandardMaterial3D
+var m_pool_root: Node3D
+var m_decal_pool: Array = []
+var m_muzzle_pool: Array = []
+var m_live_root: Node3D
+var m_texture_cache := {}
+var m_prefer_resourceloader: bool = true
+var m_file_mtime_cache := {}
+const POOL_DECALS = 16
+const POOL_MUZZLES = 8
 
 func _ready():
 	# Ensure this node continues to receive _process and input even when the scene tree is paused
@@ -29,6 +38,9 @@ func _ready():
 	_collect_enemies()
 	_verify_collisions()
 	_setup_pause_system()
+	_setup_pools()
+
+	# No programmatic InputMap creation here; we capture F5 in _input below for robustness
 
 
 func log(l_message: String) -> void:
@@ -50,13 +62,21 @@ func _input(_event):
 	# Input events are handled elsewhere; keep this empty to avoid calling
 	# action methods on InputEvent instances (which causes errors when
 	# mouse/button/motion events are passed in).
-	pass
+	# Intercept keyboard events to detect F5 and reload textures without relying on InputMap API
+	if _event is InputEventKey and _event.pressed:
+		# Check keycode and physical_keycode for F5 (116)
+		if _event.keycode == 116 or _event.physical_keycode == 116:
+			reload_textures()
+	# otherwise ignore
 
 func _configure_game():
 	# Environment and level
 	setup_environment()
 	_setup_level_geometry()
 	setup_hud()
+
+	# Preload common art textures and record mtimes so modified files are auto-detected
+	_preload_textures()
 
 	# Add player (prefer scene over bare script)
 	var player : CharacterBody3D = preload("res://scripts/player.gd").new()
@@ -134,10 +154,15 @@ func setup_hud():
 
 func spawn_enemies():
 	var l_enemy_script = preload("res://scripts/enemy.gd")
-	var l_tex = preload("res://art/floatmonster.png")  # replace with a real texture path
+	var l_tex = _load_texture("res://art/floatmonster.png")  # base texture
+	var l_wounded = _load_texture("res://art/floatmonsterwounded.png")
+	var l_splat = _load_texture("res://art/floatmonstersplat1.png")
 	for i in range(ENEMY_COUNT):
 		var l_enemy: CharacterBody3D = l_enemy_script.new()
 		l_enemy.m_texture = l_tex
+		# Provide wounded and splat textures so the enemy switches visuals and spawns splats
+		l_enemy.m_wounded_texture = l_wounded
+		l_enemy.m_splat_texture = l_splat
 		l_enemy.m_orbit_radius = ENEMY_ORBIT_RADIUS
 		l_enemy.m_angle = i * (TAU / ENEMY_COUNT)
 		l_enemy.add_to_group("enemies")
@@ -197,75 +222,224 @@ func _process(_delta: float) -> void:
 	if Input.is_action_just_pressed("pause"):
 		_toggle_pause()
 
+	# Use `reload_textures()` callable to refresh art at runtime if needed.
+	# Press F5 to force reload textures (developer convenience)
+	if Input.is_action_just_pressed("reload_textures"):
+		print("Reloading textures from disk...")
+		reload_textures()
+
 
 func create_wall_decal(l_position: Vector3, l_normal: Vector3):
 	# Create a small quad decal (bullet mark) oriented to the hit normal
-	var l_decal := MeshInstance3D.new()
-	var l_mesh := QuadMesh.new()
-	l_mesh.size = Vector2(0.08, 0.08) # small mark
-	l_decal.mesh = l_mesh
+	# Use a Sprite3D for wall/floor decals (bloodsplat)
+	var l_sprite := _acquire_decal()
+	if l_sprite:
+		var l_tex := _load_texture("res://art/bloodsplat.png")
+		if l_tex:
+			l_sprite.texture = l_tex
+			# Compute pixel_size so the decal has a predictable world width
+			var tex_size = l_tex.get_size()
+			var desired_world_width = 0.4  # meters for wall/floor decals
+			if tex_size.x > 0:
+				l_sprite.pixel_size = desired_world_width / float(max(tex_size.x, tex_size.y))
+				# clamp in case texture is tiny/huge
+				l_sprite.pixel_size = clamp(l_sprite.pixel_size, 0.00005, 0.02)
+		l_sprite.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		# small jitter in rotation (use pixel_size scaling, avoid using .scale for final size)
+		var jitter_scale = randf_range(0.9, 1.2)
+		l_sprite.scale = Vector3.ONE * jitter_scale
+		# _acquire_decal has already parented the sprite into a live root; just set transform
+		l_sprite.call_deferred("set_global_transform", Transform3D(Basis(), l_position + l_normal * 0.01))
 
-	# Use a dark, non-emissive material to avoid bright blocks
-	var l_material := StandardMaterial3D.new()
-	l_material.albedo_color = Color(0.08, 0.06, 0.05)
-	l_material.emission_enabled = false
-	l_material.roughness = 1.0
-	l_material.metallic = 0.0
-	l_decal.material_override = l_material
-
-	# Parent first, then set a stable global transform based on the hit normal
-	add_child(l_decal)
-
-	# Compute a stable up vector. If normal is nearly parallel to global UP, use X axis as fallback
-	var l_up := Vector3.UP
-	if abs(l_normal.dot(l_up)) > 0.999:
-		l_up = Vector3.RIGHT
-
-	# Create a basis that looks along the normal
-	var l_basis := Basis.looking_at(l_normal, l_up)
-
-	# Apply a small random yaw around the normal to vary decals
-	l_basis = l_basis.rotated(l_normal, randf_range(0.0, TAU))
-
-	# Ensure no inherited scale by orthonormalizing the computed basis
-	var l_final_basis := l_basis.orthonormalized()
-	l_decal.global_transform = Transform3D(l_final_basis, l_position + l_normal * 0.01)
+		# Fade out in the last second, then return to pool
+		var l_t := create_tween()
+		l_t.tween_property(l_sprite, "modulate:a", 0.0, DECAL_LIFETIME).set_trans(Tween.TRANS_LINEAR).set_ease(Tween.EASE_IN)
+		await l_t.finished
+		_release_decal(l_sprite)
 
 	# Create sparks effect for impact feedback
 	_create_spark_effect(l_position, l_normal)
 
-	# Auto-remove after delay
-	call_deferred("_deferred_free_after_delay", l_decal, DECAL_LIFETIME)
 
-func _create_spark_effect(l_position: Vector3, l_normal: Vector3):
-	# Create multiple small sparks
-	for i in range(5):
-		var l_spark := MeshInstance3D.new()
-		var l_mesh := SphereMesh.new()
-		l_mesh.radius = 0.02
-		l_spark.mesh = l_mesh
-		
-		# Reuse a shared spark material to avoid creating many materials
-		if not m_spark_material:
-			m_spark_material = StandardMaterial3D.new()
-			m_spark_material.albedo_color = Color(1, 0.85, 0.6)
-			m_spark_material.emission_enabled = true
-			m_spark_material.emission = Color.YELLOW
-			m_spark_material.emission_energy = 2.0
-		l_spark.material_override = m_spark_material
-		
-		# Random position near hit point
-		var l_offset := Vector3(
-			randf_range(-0.1, 0.1),
-			randf_range(-0.1, 0.1), 
-			randf_range(-0.1, 0.1)
-		)
-		# Parent spark before setting its global transform
-		add_child(l_spark)
-		# Use identity basis to avoid inheriting any non-uniform scaling from parents
-		l_spark.call_deferred("set_global_transform", Transform3D(Basis(), l_position + l_normal * 0.03 + l_offset))
-		# Remove sparks quickly via deferred helper
-		call_deferred("_deferred_free_after_delay", l_spark, 0.2)
+func _load_texture(path: String) -> Texture2D:
+	# Cached loader: prefer returning a cached Texture2D instance to avoid repeated GPU allocations
+	# If cached, check the recorded mtime and reload if the file changed on disk
+	if path in m_texture_cache:
+		var current_mtime = _get_file_mtime(path)
+		var prev_mtime = 0
+		if path in m_file_mtime_cache:
+			prev_mtime = m_file_mtime_cache[path]
+		# If modified time differs, invalidate cache and continue to reload
+		if current_mtime != prev_mtime:
+			m_texture_cache.erase(path)
+		else:
+			return m_texture_cache[path]
+	# For raw image files (PNG/WebP) prefer loading directly from disk so alpha is preserved
+	var lpath_low := path.to_lower()
+	if lpath_low.ends_with(".png") or lpath_low.ends_with(".webp") or lpath_low.ends_with(".jpg") or lpath_low.ends_with(".jpeg"):
+		var file_path = path
+		if not FileAccess.file_exists(file_path):
+			file_path = ProjectSettings.globalize_path(path)
+		if FileAccess.file_exists(file_path):
+			var img := Image.new()
+			var err := img.load(file_path)
+			if err == OK:
+				var tex := ImageTexture.create_from_image(img)
+				m_texture_cache[path] = tex
+				m_file_mtime_cache[path] = _get_file_mtime(path)
+				return tex
+			push_warning("Failed to create ImageTexture from: %s (err=%s)" % [file_path, str(err)])
+
+	# Otherwise try ResourceLoader which uses imported resources (compressed, etc.)
+	var t = ResourceLoader.load(path)
+	if t and t is Texture2D:
+		m_texture_cache[path] = t
+		m_file_mtime_cache[path] = _get_file_mtime(path)
+		return t
+	# As a final fallback try raw image load if not tried above
+	var file_path2 = path
+	if not FileAccess.file_exists(file_path2):
+		file_path2 = ProjectSettings.globalize_path(path)
+	if FileAccess.file_exists(file_path2):
+		var img2 := Image.new()
+		var err2 := img2.load(file_path2)
+		if err2 == OK:
+			var tex2 := ImageTexture.create_from_image(img2)
+			m_texture_cache[path] = tex2
+			m_file_mtime_cache[path] = _get_file_mtime(path)
+			return tex2
+		push_warning("Failed to create ImageTexture from: %s (err=%s)" % [file_path2, str(err2)])
+	push_warning("Texture not found or unsupported: %s" % path)
+	return null
+
+
+func _setup_pools():
+	# Root node to hold pooled objects out of sight
+	# Live root: holds active pooled objects while in use
+	m_live_root = Node3D.new()
+	m_live_root.name = "__live_root"
+	add_child(m_live_root)
+
+	m_pool_root = Node3D.new()
+	m_pool_root.name = "__pool_root"
+	add_child(m_pool_root)
+
+	# Prepopulate decal pool
+	for i in range(POOL_DECALS):
+		var s := Sprite3D.new()
+		s.visible = false
+		s.modulate = Color(1,1,1,1)
+		m_pool_root.add_child(s)
+		m_decal_pool.append(s)
+
+	# Prepopulate muzzle pool
+	for i in range(POOL_MUZZLES):
+		var m := Sprite3D.new()
+		m.visible = false
+		m.modulate = Color(1,1,1,1)
+		m_pool_root.add_child(m)
+		m_muzzle_pool.append(m)
+
+
+func _get_file_mtime(path: String) -> int:
+	# Return the file modified time (integer) or 0 if not found.
+	var file_path = path
+	if not FileAccess.file_exists(file_path):
+		file_path = ProjectSettings.globalize_path(path)
+	if not FileAccess.file_exists(file_path):
+		return 0
+	# FileAccess provides a static get_modified_time method that returns an int timestamp
+	# Use FileAccess to query modified time
+	var mtime = FileAccess.get_modified_time(file_path)
+	return int(mtime)
+
+
+func _preload_textures() -> void:
+	# Preload a small list of commonly used art so cache and mtimes are populated before enemies spawn
+	var assets = [
+		"res://art/floatmonster.png",
+		"res://art/floatmonsterwounded.png",
+		"res://art/floatmonsterdead.png",
+		"res://art/floatmonstersplat1.png",
+		"res://art/bloodsplat.png",
+		"res://art/smoke.png",
+	]
+	for a in assets:
+		_load_texture(a)
+
+
+func _acquire_decal() -> Sprite3D:
+	if m_decal_pool.size() > 0:
+		var s: Sprite3D = m_decal_pool.pop_back()
+		# Remove from previous parent if any
+		var p = s.get_parent()
+		if p:
+			p.remove_child(s)
+		s.visible = true
+		s.modulate = Color(1,1,1,1)
+		# Ensure pixel size and default transform
+		s.pixel_size = 0.005
+		s.rotation_degrees = Vector3.ZERO
+		# Parent into live root so it's managed while in use
+		if is_instance_valid(m_live_root):
+			m_live_root.add_child(s)
+		else:
+			add_child(s)
+		return s
+	# if pool empty create one
+	var s2 := Sprite3D.new()
+	s2.visible = true
+	add_child(s2)
+	return s2
+
+func _release_decal(s: Sprite3D) -> void:
+	if not is_instance_valid(s):
+		return
+	s.visible = false
+	s.texture = null
+	# move back to pool root (ensure removed from any parent first)
+	var p = s.get_parent()
+	if p:
+		p.remove_child(s)
+	if is_instance_valid(m_pool_root):
+		m_pool_root.add_child(s)
+	m_decal_pool.append(s)
+
+func _acquire_muzzle() -> Sprite3D:
+	if m_muzzle_pool.size() > 0:
+		var s: Sprite3D = m_muzzle_pool.pop_back()
+		var p = s.get_parent()
+		if p:
+			p.remove_child(s)
+		s.visible = true
+		s.modulate = Color(1,1,1,1)
+		s.pixel_size = 0.006
+		s.rotation_degrees = Vector3.ZERO
+		if is_instance_valid(m_live_root):
+			m_live_root.add_child(s)
+		else:
+			add_child(s)
+		return s
+	var s2 := Sprite3D.new()
+	s2.visible = true
+	add_child(s2)
+	return s2
+
+func _release_muzzle(s: Sprite3D) -> void:
+	if not is_instance_valid(s):
+		return
+	s.visible = false
+	s.texture = null
+	var p = s.get_parent()
+	if p:
+		p.remove_child(s)
+	if is_instance_valid(m_pool_root):
+		m_pool_root.add_child(s)
+	m_muzzle_pool.append(s)
+
+func _create_spark_effect(_l_position: Vector3, _l_normal: Vector3):
+	# Sparks disabled: pooling and decals cover impact feedback. Kept for future use.
+	return
 
 
 func _deferred_free_after_delay(node: Node, delay: float) -> void:
@@ -362,3 +536,49 @@ func spawn_billboard_enemy(l_position: Vector3):
 	l_enemy.global_transform.origin = l_position
 	add_child(l_enemy)
 	m_enemies.append(l_enemy)
+
+
+func reload_textures() -> void:
+	"""
+	Debug helper: clear the in-memory texture cache and reapply textures from disk to
+	all spawned enemies. Useful when you edit art files externally and want to see
+	changes without restarting the Godot editor/game.
+	"""
+	m_texture_cache.clear()
+	# Load common enemy textures once
+	var base_tex := _load_texture("res://art/floatmonster.png")
+	var wounded_tex := _load_texture("res://art/floatmonsterwounded.png")
+	var _dead_tex := _load_texture("res://art/floatmonsterdead.png")
+	var splat_tex := _load_texture("res://art/floatmonstersplat1.png")
+
+	for e in m_enemies:
+		if not is_instance_valid(e):
+			continue
+		# Assign exported texture references so enemy logic uses fresh textures
+		if "m_texture" in e:
+			e.m_texture = base_tex
+		if "m_wounded_texture" in e:
+			e.m_wounded_texture = wounded_tex
+		if "m_splat_texture" in e:
+			e.m_splat_texture = splat_tex
+
+		# Update the visible sprite if present
+		if "m_sprite" in e and is_instance_valid(e.m_sprite):
+			# Choose wounded or base based on current HP
+			var use_tex: Texture2D = null
+			if e.m_hp <= int(e.m_max_hp / 2.0) and e.m_wounded_texture:
+				use_tex = e.m_wounded_texture
+			else:
+				use_tex = e.m_texture
+			if use_tex:
+				e.m_sprite.texture = use_tex
+		else:
+			# Fallback: try to find a Sprite3D child and reassign
+			for c in e.get_children():
+				if c is Sprite3D:
+					if base_tex:
+						c.texture = base_tex
+
+			# Notify HUD that textures are being reloaded so user has feedback (3s)
+			if is_instance_valid(m_hud) and m_hud.has_method("show_transient_message"):
+				m_hud.show_transient_message("Reloading images...", 3.0)
